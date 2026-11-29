@@ -866,14 +866,20 @@ export async function resendSorteoTicketByDeliveryId(input: {
   if (!storagePath) return { ok: false, error: "no_file" };
 
   const convId = (row as { conversation_id?: string | null }).conversation_id;
-  const channelId = (row as { channel_id?: string | null }).channel_id;
-  if (!convId || !channelId) return { ok: false, error: "no_conversation" };
+  if (!convId) return { ok: false, error: "no_conversation" };
 
   const { data: conv } = await db
     .from("chat_conversations")
-    .select("contact_id")
+    .select("contact_id, channel_id")
     .eq("id", convId)
     .maybeSingle();
+  // Los tickets que se generan cuando el cliente vuelve a pedir su boleta quedaban sin channel_id y
+  // el reenvío fallaba con "no_conversation" (#780): se usa el canal de la conversación.
+  const channelId =
+    (row as { channel_id?: string | null }).channel_id ||
+    (conv as { channel_id?: string | null } | null)?.channel_id ||
+    null;
+  if (!channelId) return { ok: false, error: "no_conversation" };
   const contactId = (conv as { contact_id?: string } | null)?.contact_id;
   if (!contactId) return { ok: false, error: "no_contact" };
 
