@@ -65,6 +65,28 @@ export type SendWhatsAppAudioParams = {
   graphVersion?: string;
 };
 
+/**
+ * fetch a Meta con reintento ante cortes de red (ticket #780: el 29/11 entre las 08:52 y las 09:50
+ * fallaron envíos sueltos con "fetch failed" y los chats quedaron trabados). Solo se reintenta si
+ * la conexión no llegó a dar respuesta (error de red o se agotó el tiempo); si Meta respondió, aunque
+ * sea con error, se devuelve tal cual. 3 intentos: enseguida, a los 1,5 s y a los 4 s.
+ */
+async function fetchConReintento(url: string, init: RequestInit): Promise<Response> {
+  const esperas = [1_500, 4_000];
+  for (let intento = 0; ; intento++) {
+    try {
+      return await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+    } catch (e) {
+      if (intento >= esperas.length) throw e;
+      console.warn("[whatsapp-send] reintento por error de red", {
+        intento: intento + 1,
+        message: e instanceof Error ? e.message : String(e),
+      });
+      await new Promise((ok) => setTimeout(ok, esperas[intento]));
+    }
+  }
+}
+
 async function sendWhatsAppPayload(
   params: {
     phoneNumberId: string;
@@ -76,7 +98,7 @@ async function sendWhatsAppPayload(
   const v = params.graphVersion ?? process.env.WHATSAPP_GRAPH_VERSION ?? "v19.0";
   const url = `https://graph.facebook.com/${v}/${params.phoneNumberId}/messages`;
 
-  const res = await fetch(url, {
+  const res = await fetchConReintento(url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${params.accessToken}`,
