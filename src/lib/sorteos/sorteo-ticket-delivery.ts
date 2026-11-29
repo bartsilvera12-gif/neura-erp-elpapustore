@@ -942,6 +942,9 @@ export async function resendSorteoTicketByDeliveryId(input: {
   await db
     .from("sorteo_ticket_deliveries")
     .update({
+      // Se envió: queda Enviado (antes seguía en Error/Generado aunque el cliente lo recibiera, #780).
+      status: "sent",
+      error_message: null,
       whatsapp_message_id: waId,
       provider: outbound.provider,
       sent_at: new Date().toISOString(),
