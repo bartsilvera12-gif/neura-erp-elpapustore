@@ -9,6 +9,14 @@ export async function register(): Promise<void> {
   // Sólo en el runtime Node (no en edge) y una vez por proceso.
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
 
+  // Envío de facturas electrónicas a la SET al final del día (lib/sifen/envio-diario.ts).
+  try {
+    const { iniciarEnvioDiarioSifen } = await import("@/lib/sifen/envio-diario");
+    iniciarEnvioDiarioSifen();
+  } catch (e) {
+    console.error("[instrumentation] envío diario SIFEN no arrancó:", e);
+  }
+
   // Default: sólo en producción y single_client (evita disparar envíos desde `next dev` local).
   const flag = process.env.AUTOMATION_PUMP_ENABLED?.trim().toLowerCase();
   const enabled =
