@@ -662,6 +662,20 @@ export function FacturaElectronicaPanel({
                 </div>
               )}
 
+              {stStr === "error_envio" && fe?.xml_firmado_path?.trim() ? (
+                <div className="rounded-lg text-sm px-3 py-2 bg-amber-50 border border-amber-200 text-amber-900 flex flex-wrap items-center gap-3">
+                  <span>La SET todavía no recibió esta factura. Se puede volver a imprimir igual.</span>
+                  <a
+                    href={`/api/facturas/${facturaId}/sifen/kude`}
+                    target="_blank"
+                    rel="noopener"
+                    className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700"
+                  >
+                    Reimprimir factura
+                  </a>
+                </div>
+              ) : null}
+
               {stStr === "firmado" ? (
                 <div className="rounded-lg text-sm px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-900 flex flex-wrap items-center gap-3">
                   <span>Factura firmada. Se envía a la SET automáticamente a la noche.</span>

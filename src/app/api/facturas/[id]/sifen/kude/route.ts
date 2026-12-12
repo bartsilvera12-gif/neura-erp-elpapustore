@@ -152,7 +152,7 @@ export async function GET(
     // Con el envío a la SET al final del día, la factura se imprime desde que
     // está firmada (ya tiene CDC y QR); la SET admite transmitir el DE hasta
     // 72 h después.
-    if (!["firmado", "enviado", "en_proceso", "aprobado"].includes(String(feRow.estado_sifen))) {
+    if (!["firmado", "error_envio", "enviado", "en_proceso", "aprobado"].includes(String(feRow.estado_sifen))) {
       return NextResponse.json(
         errorResponse("El KuDE está disponible desde que la factura está firmada."),
         { status: 403 }

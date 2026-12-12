@@ -1,13 +1,18 @@
 /**
- * Envío de facturas electrónicas a la SET al final del día.
+ * Envío de facturas electrónicas a la SET al final del día, y reenvío solo.
  *
- * Las facturas de la caja se generan y firman al cobrar (se imprimen al toque)
- * y quedan en "firmado". Este proceso, que corre solo dentro del servidor:
- *  1. ENVÍA las "firmado" desde la hora de envío (22:00, hora de Paraguay). Las
- *     de días anteriores que hayan quedado sin mandar salen en cuanto corre.
- *     Solo las de los últimos días (la SET pide transmitir dentro de 72 h).
- *  2. CONSULTA el resultado de las "enviado" cada tanto, a cualquier hora.
- * Usa los mismos handlers que los botones de la factura.
+ * Las facturas se generan y firman al cobrar (se imprimen al toque). Este
+ * proceso, que corre solo dentro del servidor cada 5 minutos:
+ *  1. ENVÍA las "firmado" desde la hora de envío (22:00, hora de Paraguay).
+ *     Las de días anteriores que hayan quedado sin mandar salen en cuanto corre.
+ *     (En los ERPs con cola sifen_jobs esto lo hace el worker: acá se saltea.)
+ *  2. REENVÍA solas las que la SET no recibió ("error_envio": SET caída,
+ *     corte de red), una vez por hora. Se manda el MISMO XML firmado: el CDC
+ *     no cambia y el KuDE que se llevó el cliente sigue valiendo. La SET es
+ *     idempotente por CDC, así que no hay duplicado.
+ *  3. CONSULTA el resultado de las "enviado", a cualquier hora.
+ * Todo solo para facturas de los últimos días (la SET pide transmitir el DE
+ * dentro de las 72 h de firmado). Usa los mismos handlers que los botones.
  *
  * Variables: SIFEN_ENVIO_DIARIO_HORA (def. 22), SIFEN_ENVIO_DIARIO_DISABLED=1.
  */
@@ -21,16 +26,20 @@ import type { UsuarioConEmpresa } from "@/lib/middleware/auth";
 
 const LOG = "[sifen-envio-diario]";
 const ZONA = "America/Asuncion";
+/** En los ERPs con cola sifen_jobs, el worker manda las firmadas y sigue sus propios jobs. */
+const MODO_COLA = false;
 const HORA_ENVIO = (() => {
   const n = Number(process.env.SIFEN_ENVIO_DIARIO_HORA ?? "22");
   return Number.isInteger(n) && n >= 0 && n <= 23 ? n : 22;
 })();
 const DIAS_ATRAS = 3;
+/** Un envío fallado se reintenta como mucho una vez por hora. */
+const REINTENTO_MIN = 60;
 /** Una "enviado" se consulta pasado este tiempo desde el envío / última consulta. */
 const CONSULTA_MIN = 10;
 const MAX_POR_CORRIDA = 300;
 
-type Resumen = { empresas: number; enviadas: number; errores_envio: number; consultadas: number };
+type Resumen = { empresas: number; enviadas: number; reenviadas: number; errores_envio: number; consultadas: number };
 type ClienteFacturas = Awaited<ReturnType<typeof getFacturasServiceClientForEmpresa>>;
 
 function req(path: string): NextRequest {
@@ -58,7 +67,7 @@ function enAsuncion(d: Date): { fecha: string; hora: number } {
 let corriendo = false;
 
 export async function correrEnvioDiario(): Promise<Resumen> {
-  const r: Resumen = { empresas: 0, enviadas: 0, errores_envio: 0, consultadas: 0 };
+  const r: Resumen = { empresas: 0, enviadas: 0, reenviadas: 0, errores_envio: 0, consultadas: 0 };
   if (corriendo) return r;
   corriendo = true;
   try {
@@ -79,10 +88,45 @@ export async function correrEnvioDiario(): Promise<Resumen> {
         console.error(LOG, "empresa", empresa_id, e instanceof Error ? e.message : e);
       }
     }
-    if (r.enviadas || r.consultadas || r.errores_envio) console.info(LOG, r);
+    if (r.enviadas || r.reenviadas || r.consultadas || r.errores_envio) console.info(LOG, r);
     return r;
   } finally {
     corriendo = false;
+  }
+}
+
+/** Facturas electrónicas con un job de la cola en curso: esas las maneja el worker. */
+async function conJobActivo(supabase: ClienteFacturas, empresaId: string, ids: string[]): Promise<Set<string>> {
+  if (!MODO_COLA || ids.length === 0) return new Set();
+  const { data } = await supabase
+    .from("sifen_jobs")
+    .select("factura_electronica_id")
+    .eq("empresa_id", empresaId)
+    .in("estado", ["pendiente", "procesando"])
+    .in("factura_electronica_id", ids);
+  return new Set(((data ?? []) as { factura_electronica_id: string }[]).map((x) => x.factura_electronica_id));
+}
+
+async function enviar(
+  supabase: ClienteFacturas,
+  auth: UsuarioConEmpresa,
+  empresaId: string,
+  facturaId: string
+): Promise<boolean> {
+  try {
+    const res = await handleSifenEnviarPost(
+      req(`/api/facturas/${facturaId}/sifen/enviar`),
+      Promise.resolve({ id: facturaId }),
+      auth,
+      supabase,
+      { soloAmbienteTest: false }
+    );
+    return res.ok;
+  } catch (e) {
+    console.error(LOG, "enviar", facturaId, e instanceof Error ? e.message : e);
+    return false;
+  } finally {
+    await tocar(supabase, empresaId, facturaId);
   }
 }
 
@@ -95,39 +139,48 @@ async function procesarEmpresa(empresaId: string, r: Resumen) {
 
   // 1) Enviar las firmadas: las de hoy desde la hora de envío; las de días
   //    anteriores a cualquier hora.
-  const { data: firmadas } = await supabase
-    .from("factura_electronica")
-    .select("factura_id, created_at")
-    .eq("empresa_id", empresaId)
-    .eq("estado_sifen", "firmado")
-    .not("xml_firmado_path", "is", null)
-    .gte("created_at", desde)
-    .order("created_at", { ascending: true })
-    .limit(MAX_POR_CORRIDA);
-  for (const row of (firmadas ?? []) as { factura_id: string; created_at: string }[]) {
-    const esDeHoy = enAsuncion(new Date(row.created_at)).fecha === hoy.fecha;
-    if (esDeHoy && hoy.hora < HORA_ENVIO) continue;
-    try {
-      const res = await handleSifenEnviarPost(
-        req(`/api/facturas/${row.factura_id}/sifen/enviar`),
-        Promise.resolve({ id: row.factura_id }),
-        auth,
-        supabase,
-        { soloAmbienteTest: false }
-      );
-      if (res.ok) r.enviadas++;
+  if (!MODO_COLA) {
+    const { data: firmadas } = await supabase
+      .from("factura_electronica")
+      .select("factura_id, created_at")
+      .eq("empresa_id", empresaId)
+      .eq("estado_sifen", "firmado")
+      .not("xml_firmado_path", "is", null)
+      .gte("created_at", desde)
+      .order("created_at", { ascending: true })
+      .limit(MAX_POR_CORRIDA);
+    for (const row of (firmadas ?? []) as { factura_id: string; created_at: string }[]) {
+      const esDeHoy = enAsuncion(new Date(row.created_at)).fecha === hoy.fecha;
+      if (esDeHoy && hoy.hora < HORA_ENVIO) continue;
+      if (await enviar(supabase, auth, empresaId, row.factura_id)) r.enviadas++;
       else r.errores_envio++;
-    } catch (e) {
-      r.errores_envio++;
-      console.error(LOG, "enviar", row.factura_id, e instanceof Error ? e.message : e);
     }
-    await tocar(supabase, empresaId, row.factura_id);
   }
 
-  // 2) Consultar el resultado de las enviadas.
+  // 2) Reenviar solas las que la SET no recibió, una vez por hora, con el
+  //    mismo XML firmado.
+  const { data: fallidas } = await supabase
+    .from("factura_electronica")
+    .select("id, factura_id")
+    .eq("empresa_id", empresaId)
+    .eq("estado_sifen", "error_envio")
+    .not("xml_firmado_path", "is", null)
+    .gte("created_at", desde)
+    .lt("updated_at", new Date(ahora.getTime() - REINTENTO_MIN * 60_000).toISOString())
+    .order("created_at", { ascending: true })
+    .limit(MAX_POR_CORRIDA);
+  const filasFallidas = (fallidas ?? []) as { id: string; factura_id: string }[];
+  const ocupadasF = await conJobActivo(supabase, empresaId, filasFallidas.map((x) => x.id));
+  for (const row of filasFallidas) {
+    if (ocupadasF.has(row.id)) continue;
+    if (await enviar(supabase, auth, empresaId, row.factura_id)) r.reenviadas++;
+    else r.errores_envio++;
+  }
+
+  // 3) Consultar el resultado de las enviadas.
   const { data: enviadas } = await supabase
     .from("factura_electronica")
-    .select("factura_id")
+    .select("id, factura_id")
     .eq("empresa_id", empresaId)
     .eq("estado_sifen", "enviado")
     .not("sifen_d_prot_cons_lote", "is", null)
@@ -135,7 +188,10 @@ async function procesarEmpresa(empresaId: string, r: Resumen) {
     .lt("updated_at", new Date(ahora.getTime() - CONSULTA_MIN * 60_000).toISOString())
     .order("created_at", { ascending: true })
     .limit(MAX_POR_CORRIDA);
-  for (const row of (enviadas ?? []) as { factura_id: string }[]) {
+  const filasEnviadas = (enviadas ?? []) as { id: string; factura_id: string }[];
+  const ocupadasE = await conJobActivo(supabase, empresaId, filasEnviadas.map((x) => x.id));
+  for (const row of filasEnviadas) {
+    if (ocupadasE.has(row.id)) continue;
     try {
       await handleSifenConsultaLotePost(
         req(`/api/facturas/${row.factura_id}/sifen/consulta-lote`),
@@ -152,7 +208,7 @@ async function procesarEmpresa(empresaId: string, r: Resumen) {
   }
 }
 
-/** Corre el reloj de la consulta para no volver a preguntar en cada vuelta. */
+/** Corre el reloj (reintentos y consultas) para no repetir en cada vuelta. */
 async function tocar(supabase: ClienteFacturas, empresaId: string, facturaId: string) {
   try {
     await supabase
@@ -160,7 +216,7 @@ async function tocar(supabase: ClienteFacturas, empresaId: string, facturaId: st
       .update({ updated_at: new Date().toISOString() })
       .eq("empresa_id", empresaId)
       .eq("factura_id", facturaId)
-      .eq("estado_sifen", "enviado");
+      .in("estado_sifen", ["enviado", "error_envio"]);
   } catch {
     /* no crítico */
   }
