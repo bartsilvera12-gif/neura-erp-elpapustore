@@ -122,6 +122,13 @@ export default function CancelarNotaCreditoSet({
         </button>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
+          <p className="basis-full rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+            <span className="font-semibold">Importante:</span> después de cancelar, la SET{" "}
+            <span className="font-semibold">rechaza cualquier nota de crédito nueva sobre esta misma factura</span>{" "}
+            (error 2417), porque sigue contando la cancelada. Para poder emitir la nueva hay que pedirle a{" "}
+            <span className="font-semibold">soporte de la DNIT</span> que lo habilite, con los datos de la factura y de
+            esta nota de crédito.
+          </p>
           <span className="text-[11px] font-semibold text-red-800">¿Confirmás? Es una acción fiscal e irreversible.</span>
           <button
             type="button"
