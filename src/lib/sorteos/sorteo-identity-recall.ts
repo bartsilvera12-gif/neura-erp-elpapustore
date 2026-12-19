@@ -95,6 +95,8 @@ export function buildIdentityRecallFlowDataWrites(
    */
   if (cliente.telefono.trim()) {
     rows.push({ field_name: "telefono", field_value: cliente.telefono.trim() });
+    /** Los mensajes del flujo usan {{celular}}: sin este alias "Nro de celular" salía vacío. */
+    rows.push({ field_name: "celular", field_value: cliente.telefono.trim() });
   }
   /**
    * `nombre_completo` se recalcula desde nombre + apellido en el parser, pero si quedó un valor

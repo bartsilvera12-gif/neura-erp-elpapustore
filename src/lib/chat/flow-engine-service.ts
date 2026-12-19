@@ -2829,13 +2829,33 @@ export function createFlowEngine(ctx: FlowEngineContext) {
     const isSorteoFinalizeClick =
       Boolean(sorteoLinked) && optionPayloadFinalizesSorteoOrder(selected.option_payload);
 
+    /**
+     * "Corregir" en la comprobación de datos (no es el nodo de recompra): se vuelven a pedir los
+     * datos de identidad. Se vacían los alias de identidad (incluida la marca de recompra, para
+     * que no se saltee ninguna pregunta, y el teléfono viejo, que ganaría sobre el celular nuevo).
+     * No se escribe el payload/label del botón: no debe pisar opcion_label ni resumen_compra.
+     */
+    const isCorregirDatosClick =
+      Boolean(sorteoLinked) &&
+      currentNode.node_type !== IDENTITY_RECALL_NODE_TYPE &&
+      (selected.option_value ?? "").trim().toLowerCase() === "corregir" &&
+      Boolean(flowSidInteractive);
+
     const optionPayload =
       selected.option_payload && typeof selected.option_payload === "object"
         ? selected.option_payload
         : {};
     let payloadEntries: [string, string][] = [];
 
-    if (!isSorteoFinalizeClick) {
+    if (isCorregirDatosClick) {
+      for (const field of IDENTITY_RECALL_CLEAR_FIELDS) {
+        payloadEntries.push([field, ""]);
+      }
+      /** Si la orden ya existe, al confirmar se actualiza con los datos nuevos. */
+      payloadEntries.push(["datos_corregidos", "si"]);
+    }
+
+    if (!isSorteoFinalizeClick && !isCorregirDatosClick) {
       payloadEntries = Object.entries(optionPayload)
         .filter(([key]) => key.trim().length > 0)
         .map(([k, v]) => [
@@ -3228,6 +3248,66 @@ export function createFlowEngine(ctx: FlowEngineContext) {
         );
       }
       sorteoTicketPackage = { fin, flowData: hydFd };
+    }
+
+    /**
+     * Tras un "Corregir": si la orden ya estaba creada, se actualiza (misma orden y mismas boletas,
+     * sin tocar monto ni cantidad) con los datos nuevos al confirmar.
+     */
+    if (!wantsSorteoFinalize && sorteoLinked && flowSidInteractive && !isCorregirDatosClick) {
+      try {
+        const fdCorr = await getConversationFlowDataMap({
+          empresaId: state.empresa_id,
+          conversationId: state.id,
+          flowCode: state.flow_code,
+          flowSessionId: flowSidInteractive,
+          traceReadContext: "corregir_datos_update_orden",
+        });
+        const entCorr = (
+          fdCorr[CHAT_FLOW_SORTEO_CONTEXT_FIELDS.sorteo_entrada_id] ??
+          fdCorr.sorteo_entrada_id ??
+          ""
+        ).trim();
+        if ((fdCorr.datos_corregidos ?? "").trim() === "si" && /^[0-9a-f-]{36}$/i.test(entCorr)) {
+          const part = parseSorteoParticipantFromFlowData(fdCorr);
+          if (part && part.nombre_completo) {
+            const upd: Record<string, string> = {
+              nombre_participante: part.nombre_completo,
+              documento: part.cedula,
+              ciudad: part.ciudad,
+            };
+            if (part.telefono_contacto) upd.telefono_contacto = part.telefono_contacto;
+            const { error: updErr } = await supabase
+              .from("sorteo_entradas")
+              .update(upd)
+              .eq("id", entCorr)
+              .eq("empresa_id", state.empresa_id);
+            if (updErr) {
+              console.warn(FLOW_SORTEO_LOG, "corregir_datos_update_orden_failed", {
+                conversation_id: state.id,
+                message: updErr.message,
+              });
+            } else {
+              await supabase.from("chat_flow_data").upsert(
+                {
+                  empresa_id: state.empresa_id,
+                  conversation_id: state.id,
+                  flow_code: state.flow_code as string,
+                  flow_session_id: flowSidInteractive,
+                  field_name: "datos_corregidos",
+                  field_value: "no",
+                },
+                { onConflict: "flow_session_id,field_name" }
+              );
+            }
+          }
+        }
+      } catch (e) {
+        console.error(FLOW_SORTEO_LOG, "corregir_datos_update_orden_error", {
+          conversation_id: state.id,
+          err: e instanceof Error ? e.message : String(e),
+        });
+      }
     }
 
     /**
