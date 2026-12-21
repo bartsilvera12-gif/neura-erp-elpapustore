@@ -2608,6 +2608,27 @@ export async function approveComprobanteValidacion(
         "No se pudo acceder a los datos del chat por la API. La operación debería usar base directa; si ves este mensaje, contactá soporte.",
     };
   }
+  if (res.ok) {
+    // La revisión manual deja la conversación con un asesor: al aprobar, el bot retoma solo.
+    try {
+      const { data: v } = await supabase
+        .from("chat_comprobante_validaciones")
+        .select("conversation_id")
+        .eq("id", id)
+        .eq("empresa_id", empresa_id)
+        .maybeSingle();
+      const convId = String((v as { conversation_id?: string } | null)?.conversation_id ?? "").trim();
+      if (convId) {
+        await supabase
+          .from("chat_conversations")
+          .update({ human_taken_over: false, flow_status: "bot", updated_at: new Date().toISOString() })
+          .eq("id", convId)
+          .eq("empresa_id", empresa_id);
+      }
+    } catch {
+      /* no bloquear la aprobación */
+    }
+  }
   return res;
 }
 

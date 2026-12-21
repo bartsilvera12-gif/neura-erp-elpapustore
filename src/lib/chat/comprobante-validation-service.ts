@@ -539,7 +539,7 @@ export async function runComprobanteValidationPipeline(ctx: PipelineCtx): Promis
       };
     }
     if (behavior === "revision_manual") {
-      const takeover = settings.revision_manual_activar_takeover;
+      const takeover = true;
       return {
         kind: "resolved",
         validationId,
@@ -907,7 +907,8 @@ export async function runComprobanteValidationPipeline(ctx: PipelineCtx): Promis
   }
 
   if (estado === "revision_manual") {
-    const takeover = settings.revision_manual_activar_takeover;
+    // Revisión manual SIEMPRE pasa a un asesor: si no, nadie la ve y el cliente queda esperando.
+    const takeover = true;
     const manualText =
       motivo === MOTIVO_REVISION_HUELLA_OCR_DEBIL
         ? settings.messages.ocr_coincidencia_debil
