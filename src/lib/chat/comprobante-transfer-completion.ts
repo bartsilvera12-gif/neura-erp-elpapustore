@@ -12,7 +12,15 @@ export type TransferCompletionAssessment = {
   status: TransferCompletionStatus;
   form_markers: string[];
   success_markers: string[];
+  /** Pantalla "en espera" de Itaú: transacción registrada, falta la confirmación del banco receptor. */
+  en_espera: boolean;
 };
+
+/** Textos de la pantalla de Itaú que dice que la transferencia aún espera confirmación del banco. */
+const WAITING_MARKERS = [
+  "una vez recibida la confirmacion",
+  "no reintentes esta misma operacion",
+] as const;
 
 /**
  * Textos típicos de formularios / pasos previos al envío en apps bancarias PY.
@@ -103,11 +111,15 @@ export function assessTransferCompletion(ocrText: string): TransferCompletionAss
   const normalized = normalizeOcrForMarkers(ocrText);
   const form_markers = findMarkers(normalized, FORM_MARKERS);
   const success_markers = findMarkers(normalized, SUCCESS_MARKERS);
+  const en_espera = findMarkers(normalized, WAITING_MARKERS).length > 0;
   let status: TransferCompletionStatus = "indeterminada";
-  if (success_markers.length > 0) status = "completada";
+  if (en_espera) status = "en_proceso";
+  else if (success_markers.length > 0) status = "completada";
   else if (form_markers.length > 0) status = "en_proceso";
-  return { status, form_markers, success_markers };
+  return { status, form_markers, success_markers, en_espera };
 }
+
+export const MOTIVO_TRANSFERENCIA_EN_ESPERA = "transferencia_en_espera";
 
 export const MOTIVO_TRANSFERENCIA_NO_FINALIZADA = "transferencia_no_finalizada";
 export const MOTIVO_MONTO_NO_DETECTADO = "monto_no_detectado_revision";

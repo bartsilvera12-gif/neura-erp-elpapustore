@@ -28,6 +28,7 @@ import {
   MOTIVO_MONTO_NO_DETECTADO,
   MOTIVO_TRANSFERENCIA_SIN_CONFIRMACION,
   MOTIVO_TRANSFERENCIA_NO_FINALIZADA,
+  MOTIVO_TRANSFERENCIA_EN_ESPERA,
 } from "@/lib/chat/comprobante-transfer-completion";
 import {
   DEFAULT_MONTO_FIELDS_PRIORIDAD,
@@ -688,8 +689,22 @@ export async function runComprobanteValidationPipeline(ctx: PipelineCtx): Promis
   }
 
   const completion = assessTransferCompletion(fullText);
+  const transferenciaEnEspera = completion.en_espera;
+  let esperaRepetida = false;
+  if (transferenciaEnEspera) {
+    const { data: prevEspera } = await supabase
+      .from("chat_comprobante_validaciones")
+      .select("id")
+      .eq("empresa_id", ctx.empresaId)
+      .eq("flow_session_id", sid)
+      .like("motivo_validacion", `${MOTIVO_TRANSFERENCIA_EN_ESPERA}%`)
+      .limit(1);
+    esperaRepetida = (prevEspera?.length ?? 0) > 0;
+  }
   const transferenciaEnProceso =
-    settings.bloquear_transferencia_en_proceso && completion.status === "en_proceso";
+    !transferenciaEnEspera &&
+    settings.bloquear_transferencia_en_proceso &&
+    completion.status === "en_proceso";
   const montoNoDetectado =
     settings.revision_manual_sin_monto_ocr && parseMontoOcrDigitsToGs(extracted.monto) == null;
   const sinConfirmacionTransferencia =
@@ -723,6 +738,12 @@ export async function runComprobanteValidationPipeline(ctx: PipelineCtx): Promis
   } else if (ocrFingerprintWeakDup) {
     estado = "revision_manual";
     motivo = MOTIVO_REVISION_HUELLA_OCR_DEBIL;
+  } else if (transferenciaEnEspera && esperaRepetida) {
+    estado = "revision_manual";
+    motivo = `${MOTIVO_TRANSFERENCIA_EN_ESPERA}_repetida`;
+  } else if (transferenciaEnEspera) {
+    estado = "ocr_error";
+    motivo = MOTIVO_TRANSFERENCIA_EN_ESPERA;
   } else if (transferenciaEnProceso) {
     estado = "ocr_error";
     motivo = `${MOTIVO_TRANSFERENCIA_NO_FINALIZADA}:${completion.form_markers.slice(0, 5).join(",")}`;
@@ -864,6 +885,27 @@ export async function runComprobanteValidationPipeline(ctx: PipelineCtx): Promis
     };
   }
 
+  if (estado === "ocr_error" && motivo === MOTIVO_TRANSFERENCIA_EN_ESPERA) {
+    return {
+      kind: "resolved",
+      validationId,
+      estado,
+      motivo,
+      flowUpserts,
+      advance: false,
+      sendInteractive: {
+        body: MSG_TRANSFERENCIA_EN_ESPERA,
+        buttons: [
+          { id: COMPROBANTE_BUTTON_IDS.enviar_otro, title: settings.messages.boton_otro_titulo.slice(0, 20) },
+          {
+            id: COMPROBANTE_BUTTON_IDS.hablar_asesor,
+            title: settings.messages.boton_asesor_titulo.slice(0, 20),
+          },
+        ],
+      },
+    };
+  }
+
   if (transferenciaEnProceso) {
     return {
       kind: "resolved",
@@ -936,6 +978,9 @@ export async function runComprobanteValidationPipeline(ctx: PipelineCtx): Promis
   };
 }
 
+const MSG_TRANSFERENCIA_EN_ESPERA =
+  "Tu transferencia todavía está esperando la confirmación del banco. No la hagas de nuevo. Cuando se confirme, entrá a 'Ver estado de la transferencia' y envianos el comprobante final, donde figure el número de comprobante.";
+
 const DEFAULT_MSG_COMPROBANTE_NO_CIERRA =
   "Todavía no podemos cerrar esta compra: el comprobante debe estar validado. Si ya enviaste uno, esperá la revisión o contactá a un asesor.";
 
@@ -970,6 +1015,9 @@ export async function mensajeClienteComprobanteNoValido(
   if (estado === "monto_incoherente") return s.messages.monto_incoherente;
   if (estado === "datos_bancarios_incoherentes") return s.messages.datos_bancarios_incoherentes;
   if (estado === "ocr_error") {
+    if ((motivoValidacion ?? "").startsWith(MOTIVO_TRANSFERENCIA_EN_ESPERA)) {
+      return MSG_TRANSFERENCIA_EN_ESPERA;
+    }
     if ((motivoValidacion ?? "").startsWith(MOTIVO_TRANSFERENCIA_NO_FINALIZADA)) {
       return s.messages.transferencia_incompleta;
     }
