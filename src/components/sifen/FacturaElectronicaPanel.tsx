@@ -207,6 +207,39 @@ export function FacturaElectronicaPanel({
     return null;
   }, [facturaId, onResumenLoaded]);
 
+  const reenviarCancelacionSet = async () => {
+    setFlash(null);
+    const mot = (fe?.sifen_cancelacion_motivo ?? "").trim();
+    setAction("cancelar-de");
+    try {
+      const res = await fetchWithSupabaseSession(`/api/facturas/${facturaId}/sifen/cancelar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ motivo: mot.length >= 5 ? mot : "Cancelación de factura" }),
+      });
+      const j = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        data?: { set?: { ya_estaba_cancelado?: boolean } };
+      };
+      if (!res.ok || !j.success) {
+        setFlash({ kind: "err", text: j.error ?? `Error ${res.status}` });
+        return;
+      }
+      setFlash({
+        kind: "ok",
+        text: j.data?.set?.ya_estaba_cancelado
+          ? "La SET ya tenía esta factura cancelada."
+          : "Cancelación registrada en la SET.",
+      });
+      await refresh();
+    } catch (e) {
+      setFlash({ kind: "err", text: e instanceof Error ? e.message : "Error de red" });
+    } finally {
+      setAction(null);
+    }
+  };
+
   const ejecutarCancelacion = async (reemitirTrasOk: boolean) => {
     setFlash(null);
     const m = motivoCancel.trim();
@@ -226,7 +259,7 @@ export function FacturaElectronicaPanel({
         setFlash({ kind: "err", text: j.error ?? `Error ${res.status}` });
         return;
       }
-      setFlash({ kind: "ok", text: "Documento electrónico cancelado en el ERP. La factura comercial quedó anulada." });
+      setFlash({ kind: "ok", text: "Factura cancelada en la SET y anulada en el sistema." });
       setCancelModal(null);
       setMotivoCancel("");
       await refresh();
@@ -817,6 +850,21 @@ export function FacturaElectronicaPanel({
                 )}
               </div>
             )}
+            {fe && estado === "cancelado" && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  disabled={action !== null}
+                  onClick={() => void reenviarCancelacionSet()}
+                  className="text-xs font-semibold rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {action === "cancelar-de" ? "Enviando a la SET…" : "Enviar cancelación a la SET"}
+                </button>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Usalo si en la SET la factura sigue vigente. La SET solo acepta cancelar dentro de las 48 h de aprobada.
+                </p>
+              </div>
+            )}
             {fe && estado === "cancelado" && fe.sifen_cancelado_at && (
               <p className="text-xs text-slate-600 pt-1">
                 <span className="font-semibold text-slate-700">Cancelado en ERP:</span>{" "}
@@ -1037,7 +1085,7 @@ export function FacturaElectronicaPanel({
                 : "Cancelar documento electrónico (ERP)"}
             </h4>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Se registrará la cancelación lógica del DE, la factura comercial pasará a{" "}
+              Se enviará la cancelación a la SET. Si la SET la registra, la factura comercial pasará a{" "}
               <span className="font-semibold">Anulado</span> y quedará trazabilidad. No se elimina ningún registro.
               {cancelModal === "reemitir" ? " Luego podés emitir una nueva factura desde la ficha del cliente." : ""}
             </p>

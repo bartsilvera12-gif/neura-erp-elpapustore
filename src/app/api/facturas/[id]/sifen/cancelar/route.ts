@@ -8,6 +8,7 @@ import {
   normalizePlazoCancelacionHoras,
 } from "@/lib/sifen/sifen-cancelacion-rules";
 import type { FacturaElectronicaDTO } from "@/lib/sifen/types";
+import { enviarCancelacionFacturaSet } from "@/lib/sifen/cancelar-factura-en-set";
 
 function trimMotivo(raw: unknown): string | null {
   if (raw == null) return null;
@@ -17,7 +18,9 @@ function trimMotivo(raw: unknown): string | null {
 
 /**
  * POST /api/facturas/[id]/sifen/cancelar
- * Cancelación lógica del DE (estado cancelado + trazas). No elimina la factura comercial.
+ * Cancela el DE en la SET (evento de cancelación) y, si la SET lo registra, lo marca
+ * cancelado en el ERP y anula la factura comercial. Si ya estaba cancelada solo en el ERP,
+ * reintenta el envío a la SET.
  */
 export async function POST(
   request: NextRequest,
@@ -99,6 +102,29 @@ export async function POST(
     );
 
     const feDto = toFacturaElectronicaDto(feRow as Record<string, unknown>);
+
+    // Ya cancelada en el ERP (antes la cancelación no se mandaba a la SET): reintentar solo la SET.
+    if (feDto.estado_sifen === "cancelado") {
+      const motivoSet = feDto.sifen_cancelacion_motivo?.trim() || motivo;
+      const r = await enviarCancelacionFacturaSet(supabase, auth.empresa_id, feDto.cdc, motivoSet);
+      if (!r.ok) {
+        return NextResponse.json(errorResponse(r.mensaje), { status: 502 });
+      }
+      await supabase.from("factura_electronica_evento").insert({
+        empresa_id: auth.empresa_id,
+        factura_electronica_id: feDto.id,
+        tipo: "cancelacion",
+        detalle: {
+          origen: "api_cancelar_reenvio_set",
+          factura_id: fid,
+          motivo: motivoSet,
+          sifen: { dCodRes: r.dCodRes, dMsgRes: r.dMsgRes, dFecProc: r.dFecProc, httpStatus: r.httpStatus },
+        },
+      });
+      return NextResponse.json(
+        successResponse({ factura_electronica: feDto, set: { ya_estaba_cancelado: r.yaEstabaCancelado } })
+      );
+    }
     const preview = buildSifenCancelacionPreview({
       estadoSifen: feDto.estado_sifen,
       sifenAprobadoAtIso: feDto.sifen_aprobado_at,
@@ -113,6 +139,12 @@ export async function POST(
         errorResponse(preview.motivo_bloqueo ?? "No se puede cancelar el documento electrónico."),
         { status: 409 }
       );
+    }
+
+    // Primero la SET: si no registra el evento, la factura sigue vigente y no se toca nada.
+    const set = await enviarCancelacionFacturaSet(supabase, auth.empresa_id, feDto.cdc, motivo);
+    if (!set.ok) {
+      return NextResponse.json(errorResponse(set.mensaje), { status: 502 });
     }
 
     const canceladoEn = new Date().toISOString();
@@ -147,6 +179,7 @@ export async function POST(
           factura_id: fid,
           motivo,
           cancelado_en: canceladoEn,
+          sifen: { dCodRes: set.dCodRes, dMsgRes: set.dMsgRes, dFecProc: set.dFecProc, httpStatus: set.httpStatus },
         },
       })
       .select("id")
