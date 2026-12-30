@@ -6,6 +6,7 @@ import {
   markConversationActiveSessionsEnded,
 } from "@/lib/chat/flow-session-service";
 import { normalizeWaPhone } from "@/lib/chat/wa-phone";
+import { sorteoDelFlujo, ventasCerradas } from "@/lib/sorteos/sorteo-cierre-ventas";
 import { resolveLatestCampaignRecipientForInbound } from "@/lib/campaigns/campaign-recipient-resolve";
 import {
   FLOW_POINTER_RESET_EVENT,
@@ -470,6 +471,20 @@ export async function executeCampaignButtonActionForMatchedRecipient(params: {
           recipientId: params.recipientId,
           reason: "flow_not_active",
           detail: { flow_code: fc },
+        });
+        return { handled: false };
+      }
+
+      // Botón de una campaña vieja con el sorteo ya cerrado: no se muestran combos (el chat va a asesor).
+      const sorteoFlujo = await sorteoDelFlujo(params.supabase, params.empresaId, fc);
+      if (sorteoFlujo && ventasCerradas(sorteoFlujo)) {
+        await recordActionError({
+          supabase: params.supabase,
+          empresaId: params.empresaId,
+          campaignId: params.campaignId,
+          recipientId: params.recipientId,
+          reason: "ventas_cerradas",
+          detail: { flow_code: fc, sorteo_id: sorteoFlujo.id },
         });
         return { handled: false };
       }

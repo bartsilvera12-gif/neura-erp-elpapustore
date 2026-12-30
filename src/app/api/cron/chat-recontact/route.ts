@@ -6,6 +6,7 @@ import { getChatPostgresPool, quoteSchemaTable } from "@/lib/supabase/chat-pg-po
 import { sendCurrentFlowNode } from "@/lib/chat/flow-engine-service";
 import { isSorteoFinalTicketNode } from "@/lib/chat/sorteo-final-ticket-node";
 import { isSingleClientMode } from "@/lib/instance/single-client";
+import { sorteoDelFlujo, ventasCerradas } from "@/lib/sorteos/sorteo-cierre-ventas";
 
 /**
  * Watchdog de recontacto (ejecutor de `chat_flow_recontact_rules`).
@@ -307,6 +308,10 @@ async function processRule(
     base.within_schedule = false;
     return base;
   }
+
+  // Sorteo cerrado: no se le recuerda a nadie que elija combo.
+  const sorteoFlujo = await sorteoDelFlujo(supabase, rule.empresa_id, rule.flow_code);
+  if (sorteoFlujo && ventasCerradas(sorteoFlujo)) return base;
 
   const candidates = await selectCandidates(pool, schema, rule, {
     maxIdleMin: opts.maxIdleMin,
